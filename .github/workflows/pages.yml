@@ -1,0 +1,51 @@
+name: Deploy Reps PWA to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble _site and inject reps-config.json
+        env:
+          REPS_SUPABASE_URL: ${{ secrets.REPS_SUPABASE_URL }}
+          REPS_SUPABASE_ANON_KEY: ${{ secrets.REPS_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/assets
+          cp index.html 404.html app.js manifest.json sw.js .nojekyll _site/
+          cp assets/icon-192.png assets/icon-512.png assets/logo.svg _site/assets/
+          node -e '
+            const fs = require("fs");
+            const url = String(process.env.REPS_SUPABASE_URL || "").trim().replace(/\/+$/, "");
+            const anonKey = String(process.env.REPS_SUPABASE_ANON_KEY || "").trim();
+            if (!/^https:\/\//i.test(url) || anonKey.length <= 20) {
+              console.error("Missing REPS_SUPABASE_URL / REPS_SUPABASE_ANON_KEY secrets.");
+              process.exit(1);
+            }
+            fs.writeFileSync("_site/reps-config.json", JSON.stringify({ url, anonKey }));
+            console.log("Generated _site/reps-config.json (values hidden).");
+          '
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+      - id: deployment
+        uses: actions/deploy-pages@v4

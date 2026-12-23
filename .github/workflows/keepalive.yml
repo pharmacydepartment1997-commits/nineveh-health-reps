@@ -1,0 +1,28 @@
+name: Supabase #2 Keep-Alive
+
+on:
+  schedule:
+    - cron: '0 7 */4 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping nh_reps_healthcheck
+        env:
+          REPS_SUPABASE_URL: ${{ secrets.REPS_SUPABASE_URL }}
+          REPS_SUPABASE_ANON_KEY: ${{ secrets.REPS_SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          BASE="${REPS_SUPABASE_URL%/}"
+          CODE=$(curl -sS -o /tmp/hc.json -w "%{http_code}" -X POST \
+            -H "apikey: $REPS_SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $REPS_SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" \
+            -H "Accept-Profile: public" \
+            -H "Content-Profile: public" \
+            -d '{}' \
+            "$BASE/rest/v1/rpc/nh_reps_healthcheck" || echo "000")
+          echo "Keep-alive HTTP: $CODE"
+          test "$CODE" = "200"
