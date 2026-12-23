@@ -19,6 +19,8 @@
   let toastTimer = null;
   let deferredInstallPrompt = null;
   let isOffline = !navigator.onLine;
+  let usingOfflineCache = false;
+  let cacheSavedAt = 0;
 
   function sGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -39,7 +41,9 @@
 
   function renderTopBanners() {
     const out = [];
-    if (isOffline) {
+    if (usingOfflineCache) {
+      out.push('<div class="notice n-warn">⚠ وضع عدم الاتصال — يتم عرض آخر الاستعلامات المحفوظة. اكتب الأرقام الآن وستُحفظ تلقائياً كمسودات محلية حتى عودة الإنترنت.</div>');
+    } else if (isOffline) {
       out.push('<div class="notice n-warn">⚠ لا يوجد اتصال بالإنترنت حالياً — يرجى إعادة المحاولة عند توفر الشبكة.</div>');
     }
     if (!isStandalone() && sGet(INSTALL_DISMISS_KEY) !== '1') {
@@ -230,42 +234,71 @@
     } catch (e) {}
   }
 
+  function cacheKeyForSession() {
+    return (session && session.user && session.user.id) ? ('nh_reps_cache_v1_' + session.user.id) : '';
+  }
+
   async function loadProfileAndData() {
     if (!session) return;
     try {
-      const profs = await sbFetch(`/rest/v1/nh_rep_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=*`);
-      profile = (Array.isArray(profs) && profs[0]) ? profs[0] : null;
-    } catch (e) {
-      if (e.status === 401) {
-        const ok = await refreshSessionIfNeeded();
-        if (ok) return loadProfileAndData();
-        saveSession(null);
-        profile = null;
-        render();
-        return;
+      try {
+        const profs = await sbFetch(`/rest/v1/nh_rep_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=*`);
+        profile = (Array.isArray(profs) && profs[0]) ? profs[0] : null;
+      } catch (e) {
+        if (e.status === 401) {
+          const ok = await refreshSessionIfNeeded();
+          if (ok) return loadProfileAndData();
+          saveSession(null);
+          profile = null;
+          render();
+          return;
+        }
+        throw e;
       }
-      throw e;
-    }
 
-    if (!profile) {
-      await completePendingRegistration();
-      const profs2 = await sbFetch(`/rest/v1/nh_rep_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=*`);
-      profile = (Array.isArray(profs2) && profs2[0]) ? profs2[0] : null;
       if (!profile) {
-        await loadInstitutions();
+        await completePendingRegistration();
+        const profs2 = await sbFetch(`/rest/v1/nh_rep_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=*`);
+        profile = (Array.isArray(profs2) && profs2[0]) ? profs2[0] : null;
+        if (!profile) {
+          await loadInstitutions();
+        }
       }
-    }
 
-    if (profile && profile.status === 'approved') {
-      const [qs, rs] = await Promise.all([
-        sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=*&order=sent_at.desc'),
-        sbFetch('/rest/v1/nh_stock_responses?select=*,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=50')
-      ]);
-      pendingQueries = Array.isArray(qs) ? qs : [];
-      historyResponses = Array.isArray(rs) ? rs : [];
-    } else {
-      pendingQueries = [];
-      historyResponses = [];
+      if (profile && profile.status === 'approved') {
+        const [qs, rs] = await Promise.all([
+          sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=*&order=sent_at.desc'),
+          sbFetch('/rest/v1/nh_stock_responses?select=*,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=50')
+        ]);
+        pendingQueries = Array.isArray(qs) ? qs : [];
+        historyResponses = Array.isArray(rs) ? rs : [];
+      } else {
+        pendingQueries = [];
+        historyResponses = [];
+      }
+      usingOfflineCache = false;
+      cacheSavedAt = Date.now();
+      const ck = cacheKeyForSession();
+      if (ck && profile) {
+        sSet(ck, JSON.stringify({ savedAt: cacheSavedAt, profile, pendingQueries, historyResponses }));
+      }
+    } catch (netErr) {
+      const ck = cacheKeyForSession();
+      let restored = false;
+      if (ck) {
+        try {
+          const cached = JSON.parse(sGet(ck) || 'null');
+          if (cached && cached.profile) {
+            profile = cached.profile;
+            pendingQueries = Array.isArray(cached.pendingQueries) ? cached.pendingQueries : [];
+            historyResponses = Array.isArray(cached.historyResponses) ? cached.historyResponses : [];
+            usingOfflineCache = true;
+            cacheSavedAt = Number(cached.savedAt) || 0;
+            restored = true;
+          }
+        } catch (e) {}
+      }
+      if (!restored) throw netErr;
     }
   }
 
@@ -422,7 +455,10 @@
                     ${q.expiry_date ? `نفاذ: ${esc(q.expiry_date)}` : ''}
                   </div>
                 </div>
-                <span class="badge b-teal">${esc(q.stage_label)}</span>
+                <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;">
+                  <span class="badge b-teal">${esc(q.stage_label)}</span>
+                  ${dQty !== '' ? '<span class="badge b-warn">💾 مسودة محفوظة</span>' : ''}
+                </div>
               </div>
               ${q.prompt_note ? `<div class="notice n-warn" style="margin-top:8px;">${esc(q.prompt_note)}</div>` : ''}
               <form class="q-form" data-qid="${esc(q.id)}" data-qtype="${esc(q.query_type)}" style="margin-top:10px;">
