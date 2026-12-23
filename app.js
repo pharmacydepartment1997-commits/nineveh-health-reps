@@ -267,8 +267,8 @@
 
       if (profile && profile.status === 'approved') {
         const [qs, rs] = await Promise.all([
-          sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=*&order=sent_at.desc'),
-          sbFetch('/rest/v1/nh_stock_responses?select=*,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=50')
+          sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=id,cycle_id,institution_id,stage_no,stage_label,query_type,material_code,material_name,unit,batch_no,expiry_date,prompt_note,sent_at,status&order=sent_at.desc'),
+          sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30')
         ]);
         pendingQueries = Array.isArray(qs) ? qs : [];
         historyResponses = Array.isArray(rs) ? rs : [];
@@ -318,7 +318,11 @@
         <button type="button" class="icon-btn" id="btn-logout">خروج</button>
       `;
       document.getElementById('btn-refresh').onclick = async () => {
-        try { await loadProfileAndData(); render(); toast('تم التحديث'); } catch (e) { toast(translateAuthError(e.message)); }
+        try {
+          await loadProfileAndData();
+          render();
+          toast(usingOfflineCache ? 'لا يوجد إنترنت — يتم عرض آخر نسخة محفوظة محلياً' : 'تم التحديث');
+        } catch (e) { toast(translateAuthError(e.message)); }
       };
       document.getElementById('btn-logout').onclick = () => {
         saveSession(null);

@@ -1,5 +1,5 @@
 /* Service Worker — Nineveh Health Institution Reps Portal PWA */
-const CACHE_NAME = 'nh-reps-20261223-103416';
+const CACHE_NAME = 'nh-reps-20261223-110353';
 const SCOPE_URL = new URL('./', self.location.href);
 const NETWORK_FIRST = ['./', './index.html', './app.js', './reps-config.json'];
 const STATIC_FILES = ['./manifest.json', './assets/icon-192.png', './assets/icon-512.png', './assets/logo.svg'];
