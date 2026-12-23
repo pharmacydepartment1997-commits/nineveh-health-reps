@@ -73,6 +73,9 @@
     if (/password should be at least/i.test(s)) return 'كلمة المرور قصيرة جداً (يجب أن لا تقل عن 6 أحرف).';
     if (/unable to validate email|invalid email/i.test(s)) return 'صيغة البريد الإلكتروني أو اسم المستخدم غير صالحة (استخدم حروفاً إنجليزية وأرقاماً فقط).';
     if (/failed to fetch|networkerror/i.test(s)) return 'تعذر الاتصال بالسحابة — تحقق من اتصال الإنترنت.';
+    if (/jwt expired/i.test(s)) return 'انتهت الجلسة — يرجى المحاولة مجدداً.';
+    if (/rate limit|too many requests/i.test(s)) return 'طلبات كثيرة خلال وقت قصير — انتظر قليلاً ثم أعد المحاولة.';
+    if (/suspended|تجميد/i.test(s)) return 'تم تجميد الحساب من قبل مدير القسم.';
     return s;
   }
 
@@ -127,6 +130,7 @@
 
   async function sbFetch(path, opts = {}) {
     if (!cfg) throw new Error('إعدادات بوابة المخولين غير منشورة بعد.');
+    const usedUserSession = Boolean(opts.authToken === undefined && session && session.access_token);
     const token = (opts.authToken !== undefined ? opts.authToken : (session && session.access_token)) || cfg.anonKey;
     const headers = Object.assign({
       apikey: cfg.anonKey,
@@ -142,6 +146,12 @@
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       cache: 'no-store'
     });
+    if (resp.status === 401 && usedUserSession && !opts._retried) {
+      const refreshed = await refreshSessionIfNeeded();
+      if (refreshed) {
+        return sbFetch(path, Object.assign({}, opts, { _retried: true }));
+      }
+    }
     const txt = await resp.text();
     let json = null;
     if (txt) { try { json = JSON.parse(txt); } catch (e) { json = txt; } }
@@ -241,6 +251,9 @@
       await completePendingRegistration();
       const profs2 = await sbFetch(`/rest/v1/nh_rep_profiles?user_id=eq.${encodeURIComponent(session.user.id)}&select=*`);
       profile = (Array.isArray(profs2) && profs2[0]) ? profs2[0] : null;
+      if (!profile) {
+        await loadInstitutions();
+      }
     }
 
     if (profile && profile.status === 'approved') {
@@ -343,9 +356,27 @@
 
   function renderPendingApprovalView() {
     if (!profile) {
+      const instOpts = institutions.map((i) => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('');
       return `
         <div class="card">
-          <div class="notice n-warn">حسابك مسجل الدخول ولكن لم يُربط بمؤسسة بعد. يرجى الخروج وإكمال التسجيل عبر كلمة سر المؤسسة.</div>
+          <div class="notice n-warn">حسابك مسجل الدخول ولكن لم يُربط بمؤسسة بعد. أكمل ربط حسابك بمؤسستك مباشرة من هنا:</div>
+          <form id="form-link-inst">
+            <div class="field">
+              <label>المؤسسة الصحية</label>
+              <select class="select" id="lk-inst" required>
+                <option value="">— اختر المؤسسة —</option>
+                ${instOpts}
+              </select>
+            </div>
+            <div class="field">
+              <label>كلمة سر المؤسسة</label>
+              <input type="password" class="input ltr" id="lk-code" required autocomplete="off">
+            </div>
+            <div class="field"><label>الاسم الثلاثي الكامل</label><input type="text" class="input" id="lk-name" required></div>
+            <div class="field"><label>الصفة الوظيفية</label><input type="text" class="input" id="lk-job"></div>
+            <div class="field"><label>رقم الهاتف (اختياري)</label><input type="tel" class="input ltr" id="lk-phone"></div>
+            <button type="submit" class="btn btn-primary">ربط الحساب بالمؤسسة وإرسال للموافقة</button>
+          </form>
         </div>
       `;
     }
@@ -366,11 +397,19 @@
     return `
       <div class="tabs">
         <button type="button" class="tab-btn${dashTab === 'pending' ? ' active' : ''}" id="dtab-pending">الاستعلامات المطلوبة (${pendingQueries.length})</button>
-        <button type="button" class="tab-btn${dashTab === 'history' ? ' active' : ''}" id="dtab-history">سجل إجاباتي (${historyResponses.length})</button>
+        <button type="button" class="tab-btn${dashTab === 'history' ? ' active' : ''}" id="dtab-history">سجل إجابات المؤسسة (${historyResponses.length})</button>
       </div>
       ${dashTab === 'pending' ? (
         pendingQueries.length ? pendingQueries.map((q) => {
           const isReceipt = q.query_type === 'receipt_confirm';
+          let draft = null;
+          try { draft = JSON.parse(sGet('nh_reps_draft_' + q.id) || 'null'); } catch (e) { draft = null; }
+          const dQty = draft && draft.qty !== undefined ? String(draft.qty) : '';
+          const dDate = (draft && draft.eventDate) ? String(draft.eventDate) : getTodayYmd();
+          const dSo = (draft && draft.stockoutDate) ? String(draft.stockoutDate) : '';
+          const dDmg = (draft && draft.damagedQty !== undefined && draft.damagedQty !== '') ? String(draft.damagedQty) : '0';
+          const dNotes = (draft && draft.notes) ? String(draft.notes) : '';
+          const showSo = !isReceipt && dQty !== '' && Number(dQty) === 0;
           return `
             <div class="card">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -389,25 +428,25 @@
               <form class="q-form" data-qid="${esc(q.id)}" data-qtype="${esc(q.query_type)}" style="margin-top:10px;">
                 <div class="field">
                   <label>${isReceipt ? 'الكمية المستلمة فعلياً لديكم' : 'الكمية المتبقية في رصيد المؤسسة حالياً'}</label>
-                  <input type="number" min="0" step="any" class="input ltr" name="qty" required placeholder="أدخل الرقم الفعلي فقط">
+                  <input type="number" min="0" step="any" class="input ltr" name="qty" value="${esc(dQty)}" required placeholder="أدخل الرقم الفعلي فقط">
                 </div>
                 <div class="field">
                   <label>${isReceipt ? 'تاريخ الاستلام الفعلي' : 'تاريخ الجرد الفعلي'}</label>
-                  <input type="date" class="input" name="eventDate" value="${getTodayYmd()}" required>
+                  <input type="date" class="input" name="eventDate" value="${esc(dDate)}" max="${getTodayYmd()}" required>
                 </div>
                 ${!isReceipt ? `
-                  <div class="field stockout-wrap hidden">
+                  <div class="field stockout-wrap${showSo ? '' : ' hidden'}">
                     <label>تاريخ نفاذ المادة تقريباً (لأن المتبقي = 0)</label>
-                    <input type="date" class="input" name="stockoutDate">
+                    <input type="date" class="input" name="stockoutDate" value="${esc(dSo)}" max="${getTodayYmd()}">
                   </div>
                 ` : ''}
                 <div class="field">
                   <label>كمية تالفة أو منتهية الصلاحية (اختياري)</label>
-                  <input type="number" min="0" step="any" class="input ltr" name="damagedQty" value="0">
+                  <input type="number" min="0" step="any" class="input ltr" name="damagedQty" value="${esc(dDmg)}">
                 </div>
                 <div class="field">
                   <label>ملاحظة (اختياري)</label>
-                  <input type="text" class="input" name="notes" placeholder="نقص، تلف، أو أي توضيح">
+                  <input type="text" class="input" name="notes" value="${esc(dNotes)}" placeholder="نقص، تلف، أو أي توضيح">
                 </div>
                 <button type="submit" class="btn btn-primary">${isReceipt ? 'إرسال الكمية المستلمة' : 'إرسال الكمية المتبقية'}</button>
               </form>
@@ -460,8 +499,51 @@
     if (!profile || profile.status !== 'approved') {
       main.innerHTML = banners + renderPendingApprovalView();
       bindBannerEvents();
+      const linkForm = document.getElementById('form-link-inst');
+      if (linkForm) {
+        linkForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const btn = linkForm.querySelector('button[type="submit"]');
+          const oldTxt = btn ? btn.textContent : '';
+          if (btn) { btn.disabled = true; btn.textContent = 'جاري الربط...'; }
+          try {
+            await sbFetch('/rest/v1/rpc/nh_register_rep_profile', {
+              method: 'POST',
+              body: {
+                p_institution_id: document.getElementById('lk-inst').value,
+                p_join_code: document.getElementById('lk-code').value.trim(),
+                p_full_name: document.getElementById('lk-name').value.trim(),
+                p_job_title: document.getElementById('lk-job').value.trim(),
+                p_phone: document.getElementById('lk-phone').value.trim(),
+                p_email: (session && session.user && session.user.email) || ''
+              }
+            });
+            toast('تم ربط حسابك بالمؤسسة وإرساله للموافقة ✓');
+            await loadProfileAndData();
+            render();
+          } catch (err) {
+            toast('تعذر الربط: ' + translateAuthError(err.message));
+          } finally {
+            if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
+          }
+        };
+      }
       const b = document.getElementById('btn-check-approval');
-      if (b) b.onclick = async () => { await loadProfileAndData(); render(); };
+      if (b) b.onclick = async () => {
+        const oldTxt = b.textContent;
+        b.disabled = true;
+        b.textContent = 'جاري التحقق...';
+        try {
+          await loadProfileAndData();
+          render();
+          toast('تم تحديث حالة الاعتماد');
+        } catch (err) {
+          toast('تعذر التحديث: ' + translateAuthError(err.message));
+        } finally {
+          b.disabled = false;
+          b.textContent = oldTxt;
+        }
+      };
       return;
     }
     main.innerHTML = banners + renderDashboardView();
@@ -600,8 +682,25 @@
     document.getElementById('dtab-history').onclick = () => { dashTab = 'history'; render(); };
 
     document.querySelectorAll('.q-form').forEach((form) => {
+      const qid = form.dataset.qid;
+      const draftKey = 'nh_reps_draft_' + qid;
       const qtyInp = form.querySelector('[name="qty"]');
       const soWrap = form.querySelector('.stockout-wrap');
+      const saveDraft = () => {
+        const soEl = form.querySelector('[name="stockoutDate"]');
+        const evEl = form.querySelector('[name="eventDate"]');
+        const dmgEl = form.querySelector('[name="damagedQty"]');
+        const ntEl = form.querySelector('[name="notes"]');
+        sSet(draftKey, JSON.stringify({
+          qty: qtyInp ? qtyInp.value : '',
+          eventDate: evEl ? evEl.value : '',
+          stockoutDate: soEl ? soEl.value : '',
+          damagedQty: dmgEl ? dmgEl.value : '0',
+          notes: ntEl ? ntEl.value : ''
+        }));
+      };
+      form.addEventListener('input', saveDraft);
+      form.addEventListener('change', saveDraft);
       if (qtyInp && soWrap) {
         qtyInp.addEventListener('input', () => {
           const v = qtyInp.value;
@@ -610,13 +709,26 @@
       }
       form.onsubmit = async (e) => {
         e.preventDefault();
-        const qid = form.dataset.qid;
         const qty = Number(qtyInp.value);
         if (!Number.isFinite(qty) || qty < 0) { toast('أدخل كمية صحيحة'); return; }
-        if (!window.confirm(`تأكيد إرسال الكمية: ${qty.toLocaleString('en-US')}؟`)) return;
         const evDate = form.querySelector('[name="eventDate"]').value;
+        const todayYmd = getTodayYmd();
+        if (!evDate || evDate > todayYmd) {
+          toast('تاريخ الاستلام أو الجرد لا يمكن أن يكون في المستقبل');
+          return;
+        }
         const soEl = form.querySelector('[name="stockoutDate"]');
+        const soVal = (qty === 0 && soEl && soEl.value) ? soEl.value : '';
+        if (soVal && soVal > evDate) {
+          toast('تاريخ النفاذ لا يمكن أن يكون بعد تاريخ الجرد');
+          return;
+        }
         const dmg = Number(form.querySelector('[name="damagedQty"]').value) || 0;
+        if (dmg < 0) {
+          toast('كمية التالف/المنتهي لا يمكن أن تكون سالبة');
+          return;
+        }
+        if (!window.confirm(`تأكيد إرسال الكمية: ${qty.toLocaleString('en-US')}؟`)) return;
         const notes = form.querySelector('[name="notes"]').value.trim();
         const btn = form.querySelector('button[type="submit"]');
         const oldTxt = btn ? btn.textContent : '';
@@ -628,11 +740,12 @@
               p_query_id: qid,
               p_reported_qty: qty,
               p_event_date: evDate,
-              p_stockout_date: (qty === 0 && soEl && soEl.value) ? soEl.value : null,
+              p_stockout_date: soVal || null,
               p_damaged_qty: dmg,
               p_notes: notes
             }
           });
+          sDel(draftKey);
           toast('تم إرسال الرد بنجاح ✓');
           await loadProfileAndData();
           render();
