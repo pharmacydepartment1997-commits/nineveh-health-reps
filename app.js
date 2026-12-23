@@ -3,6 +3,8 @@
 
   const SESSION_KEY = 'nh_reps_session_v1';
   const PENDING_REG_KEY = 'nh_reps_pending_reg_v1';
+  const THEME_KEY = 'nh_reps_theme_v1';
+  const INSTALL_DISMISS_KEY = 'nh_reps_install_dismissed_v1';
 
   let cfg = null;
   let session = null;
@@ -15,10 +17,64 @@
   let pendingQueries = [];
   let historyResponses = [];
   let toastTimer = null;
+  let deferredInstallPrompt = null;
+  let isOffline = !navigator.onLine;
 
   function sGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function sDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
+
+  function applyTheme(dark) {
+    document.documentElement.classList.toggle('dark', !!dark);
+    sSet(THEME_KEY, dark ? 'dark' : 'light');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#020617' : '#0f2942');
+  }
+
+  function isStandalone() {
+    try {
+      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    } catch (e) { return false; }
+  }
+
+  function renderTopBanners() {
+    const out = [];
+    if (isOffline) {
+      out.push('<div class="notice n-warn">⚠ لا يوجد اتصال بالإنترنت حالياً — يرجى إعادة المحاولة عند توفر الشبكة.</div>');
+    }
+    if (!isStandalone() && sGet(INSTALL_DISMISS_KEY) !== '1') {
+      if (deferredInstallPrompt) {
+        out.push(`<div class="notice n-ok banner-row"><span>📲 ثبّت بوابة المخولين على الشاشة الرئيسية لفتح أسرع.</span><span style="display:flex;gap:6px;"><button type="button" class="mini-btn" id="btn-install-pwa">تثبيت الآن</button><button type="button" class="mini-btn" id="btn-dismiss-pwa">لاحقاً</button></span></div>`);
+      } else if (/iphone|ipad|ipod/i.test(String(navigator.userAgent || ''))) {
+        out.push(`<div class="notice n-ok banner-row"><span>📲 على iPhone: اضغط زر <b>مشاركة</b> ثم <b>إضافة إلى الشاشة الرئيسية</b>.</span><button type="button" class="mini-btn" id="btn-dismiss-pwa">إغلاق</button></div>`);
+      }
+    }
+    return out.join('');
+  }
+
+  function bindBannerEvents() {
+    const inst = document.getElementById('btn-install-pwa');
+    if (inst) inst.onclick = async () => {
+      if (!deferredInstallPrompt) return;
+      try { deferredInstallPrompt.prompt(); await deferredInstallPrompt.userChoice; } catch (e) {}
+      deferredInstallPrompt = null;
+      sSet(INSTALL_DISMISS_KEY, '1');
+      render();
+    };
+    const dis = document.getElementById('btn-dismiss-pwa');
+    if (dis) dis.onclick = () => { sSet(INSTALL_DISMISS_KEY, '1'); render(); };
+  }
+
+  function translateAuthError(msg) {
+    const s = String(msg || '');
+    if (/invalid login credentials/i.test(s)) return 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+    if (/user already registered|already exists/i.test(s)) return 'هذا الحساب مسجل مسبقاً — انتقل إلى تبويب «تسجيل الدخول».';
+    if (/email not confirmed/i.test(s)) return 'البريد الإلكتروني غير مؤكد بعد — يرجى تأكيده أو مراجعة مدير القسم.';
+    if (/password should be at least/i.test(s)) return 'كلمة المرور قصيرة جداً (يجب أن لا تقل عن 6 أحرف).';
+    if (/unable to validate email|invalid email/i.test(s)) return 'صيغة البريد الإلكتروني أو اسم المستخدم غير صالحة (استخدم حروفاً إنجليزية وأرقاماً فقط).';
+    if (/failed to fetch|networkerror/i.test(s)) return 'تعذر الاتصال بالسحابة — تحقق من اتصال الإنترنت.';
+    return s;
+  }
 
   function esc(v) {
     return String(v == null ? '' : v)
@@ -32,13 +88,18 @@
     el.textContent = msg;
     el.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 3000);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
   }
 
   function normalizeEmail(raw) {
     const s = String(raw || '').trim().toLowerCase();
     if (!s) return '';
-    return s.includes('@') ? s : `${s.replace(/[^a-z0-9._-]/g, '')}@reps.nineveh.local`;
+    if (s.includes('@')) {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : '';
+    }
+    const clean = s.replace(/[^a-z0-9._-]/g, '');
+    if (clean.length < 2) return '';
+    return `${clean}@reps.nineveh.local`;
   }
 
   function getTodayYmd() {
@@ -185,7 +246,7 @@
     if (profile && profile.status === 'approved') {
       const [qs, rs] = await Promise.all([
         sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=*&order=sent_at.desc'),
-        sbFetch('/rest/v1/nh_stock_responses?select=*&order=submitted_at.desc&limit=50')
+        sbFetch('/rest/v1/nh_stock_responses?select=*,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=50')
       ]);
       pendingQueries = Array.isArray(qs) ? qs : [];
       historyResponses = Array.isArray(rs) ? rs : [];
@@ -203,13 +264,15 @@
     } else {
       sub.textContent = 'دائرة صحة نينوى / قسم الصيدلة';
     }
+    const themeBtnHtml = '<button type="button" class="icon-btn" id="btn-theme" title="تبديل المظهر" aria-label="تبديل المظهر">◐</button>';
     if (session) {
       act.innerHTML = `
-        <button type="button" class="icon-btn" id="btn-refresh">↻</button>
+        <button type="button" class="icon-btn" id="btn-refresh" aria-label="تحديث">↻</button>
+        ${themeBtnHtml}
         <button type="button" class="icon-btn" id="btn-logout">خروج</button>
       `;
       document.getElementById('btn-refresh').onclick = async () => {
-        try { await loadProfileAndData(); render(); toast('تم التحديث'); } catch (e) { toast(e.message); }
+        try { await loadProfileAndData(); render(); toast('تم التحديث'); } catch (e) { toast(translateAuthError(e.message)); }
       };
       document.getElementById('btn-logout').onclick = () => {
         saveSession(null);
@@ -219,8 +282,10 @@
         render();
       };
     } else {
-      act.innerHTML = '';
+      act.innerHTML = themeBtnHtml;
     }
+    const tb = document.getElementById('btn-theme');
+    if (tb) tb.onclick = () => applyTheme(!document.documentElement.classList.contains('dark'));
   }
 
   function renderAuthView() {
@@ -350,19 +415,30 @@
           `;
         }).join('') : '<div class="card empty">لا توجد استعلامات معلّقة حالياً لمؤسستك ✓</div>'
       ) : (
-        historyResponses.length ? historyResponses.map((r) => `
+        historyResponses.length ? historyResponses.map((r) => {
+          const qInfo = r.nh_stock_queries || {};
+          const matName = qInfo.material_name || 'مادة مخزنية';
+          const stageLbl = qInfo.stage_label || (qInfo.query_type === 'receipt_confirm' ? 'تأكيد استلام' : 'جرد متبقٍ');
+          const unitTxt = qInfo.unit ? ` ${esc(qInfo.unit)}` : '';
+          return `
           <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>الكمية المبلّغ عنها: ${Number(r.reported_qty).toLocaleString('en-US')}</strong>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+              <div>
+                <div style="font-size:14px;font-weight:900;">${esc(matName)}</div>
+                <div style="font-size:11px;color:var(--muted);">${qInfo.material_code ? `<span class="mono">${esc(qInfo.material_code)}</span> • ` : ''}${esc(stageLbl)}</div>
+              </div>
               <span class="badge b-ok">تم الإرسال ✓</span>
+            </div>
+            <div style="font-size:13px;font-weight:800;margin-top:6px;">
+              الكمية المبلّغ عنها: ${Number(r.reported_qty).toLocaleString('en-US')}${unitTxt}
             </div>
             <div style="font-size:12px;color:var(--muted);margin-top:4px;">
               تاريخ القراءة: <span class="mono">${esc(r.event_date)}</span> • بواسطة: ${esc(r.rep_full_name)}
               ${Number(r.damaged_or_expired_qty) > 0 ? ` • تالف/منتهي: ${Number(r.damaged_or_expired_qty)}` : ''}
             </div>
             ${r.notes ? `<div style="font-size:12px;margin-top:4px;">${esc(r.notes)}</div>` : ''}
-          </div>
-        `).join('') : '<div class="card empty">لا يوجد سجل إجابات بعد.</div>'
+          </div>`;
+        }).join('') : '<div class="card empty">لا يوجد سجل إجابات بعد.</div>'
       )}
     `;
   }
@@ -374,18 +450,22 @@
       main.innerHTML = '<div class="card"><div class="notice n-warn">بوابة المخولين جاهزة، بانتظار ربطها بمشروع Supabase الثاني عبر <strong>نشر_بوابة_المخولين.bat</strong>.</div></div>';
       return;
     }
+    const banners = renderTopBanners();
     if (!session) {
-      main.innerHTML = renderAuthView();
+      main.innerHTML = banners + renderAuthView();
+      bindBannerEvents();
       bindAuthEvents();
       return;
     }
     if (!profile || profile.status !== 'approved') {
-      main.innerHTML = renderPendingApprovalView();
+      main.innerHTML = banners + renderPendingApprovalView();
+      bindBannerEvents();
       const b = document.getElementById('btn-check-approval');
       if (b) b.onclick = async () => { await loadProfileAndData(); render(); };
       return;
     }
-    main.innerHTML = renderDashboardView();
+    main.innerHTML = banners + renderDashboardView();
+    bindBannerEvents();
     bindDashEvents();
   }
 
@@ -402,8 +482,15 @@
     if (fLogin) {
       fLogin.onsubmit = async (e) => {
         e.preventDefault();
+        const email = normalizeEmail(document.getElementById('lg-email').value);
+        if (!email) {
+          toast('يرجى إدخال بريد إلكتروني أو اسم مستخدم بحروف إنجليزية وأرقام فقط مثل: ahmed.ibnsina');
+          return;
+        }
+        const btn = fLogin.querySelector('button[type="submit"]');
+        const oldTxt = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري الدخول...'; }
         try {
-          const email = normalizeEmail(document.getElementById('lg-email').value);
           const password = document.getElementById('lg-pass').value;
           const res = await sbFetch('/auth/v1/token?grant_type=password', {
             method: 'POST',
@@ -414,7 +501,9 @@
           await loadProfileAndData();
           render();
         } catch (err) {
-          toast('تعذر تسجيل الدخول: ' + err.message);
+          toast('تعذر تسجيل الدخول: ' + translateAuthError(err.message));
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
         }
       };
     }
@@ -427,6 +516,9 @@
         const instId = sel.value;
         const instName = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
         const joinCode = document.getElementById('rg-code').value.trim();
+        const btn = fStep1.querySelector('button[type="submit"]');
+        const oldTxt = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري التحقق...'; }
         try {
           const ok = await sbFetch('/rest/v1/rpc/nh_verify_institution_code', {
             method: 'POST',
@@ -438,7 +530,9 @@
           regStep = 2;
           render();
         } catch (err) {
-          toast('خطأ في التحقق: ' + err.message);
+          toast('خطأ في التحقق: ' + translateAuthError(err.message));
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
         }
       };
     }
@@ -450,12 +544,19 @@
     if (fStep2) {
       fStep2.onsubmit = async (e) => {
         e.preventDefault();
+        const rawEmail = document.getElementById('rg-email').value.trim();
+        const email = normalizeEmail(rawEmail);
+        if (!email) {
+          toast('يرجى إدخال بريد إلكتروني أو اسم مستخدم بحروف إنجليزية وأرقام فقط مثل: ahmed.ibnsina');
+          return;
+        }
+        const btn = fStep2.querySelector('button[type="submit"]');
+        const oldTxt = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
         try {
           const fullName = document.getElementById('rg-name').value.trim();
           const jobTitle = document.getElementById('rg-job').value.trim();
           const phone = document.getElementById('rg-phone').value.trim();
-          const rawEmail = document.getElementById('rg-email').value.trim();
-          const email = normalizeEmail(rawEmail);
           const password = document.getElementById('rg-pass').value;
 
           const regInfo = {
@@ -486,7 +587,9 @@
             render();
           }
         } catch (err) {
-          toast('تعذر إنشاء الحساب: ' + err.message);
+          toast('تعذر إنشاء الحساب: ' + translateAuthError(err.message));
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
         }
       };
     }
@@ -515,6 +618,9 @@
         const soEl = form.querySelector('[name="stockoutDate"]');
         const dmg = Number(form.querySelector('[name="damagedQty"]').value) || 0;
         const notes = form.querySelector('[name="notes"]').value.trim();
+        const btn = form.querySelector('button[type="submit"]');
+        const oldTxt = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
         try {
           await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
             method: 'POST',
@@ -531,13 +637,22 @@
           await loadProfileAndData();
           render();
         } catch (err) {
-          toast('تعذر الإرسال: ' + err.message);
+          toast('تعذر الإرسال: ' + translateAuthError(err.message));
+          if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
         }
       };
     });
   }
 
   async function init() {
+    if (sGet(THEME_KEY) === 'dark') applyTheme(true);
+    window.addEventListener('online', () => { isOffline = false; render(); });
+    window.addEventListener('offline', () => { isOffline = true; render(); });
+    window.addEventListener('beforeinstallprompt', (e) => {
+      try { e.preventDefault(); } catch (err) {}
+      deferredInstallPrompt = e;
+      render();
+    });
     if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol)) {
       navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
     }
