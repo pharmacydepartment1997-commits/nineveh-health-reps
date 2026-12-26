@@ -76,7 +76,7 @@
     if (/email not confirmed/i.test(s)) return 'البريد الإلكتروني غير مؤكد بعد — يرجى تأكيده أو مراجعة مدير القسم.';
     if (/password should be at least/i.test(s)) return 'كلمة المرور قصيرة جداً (يجب أن لا تقل عن 6 أحرف).';
     if (/unable to validate email|invalid email/i.test(s)) return 'صيغة البريد الإلكتروني أو اسم المستخدم غير صالحة (استخدم حروفاً إنجليزية وأرقاماً فقط).';
-    if (/failed to fetch|networkerror/i.test(s)) return 'تعذر الاتصال بالسحابة — تحقق من اتصال الإنترنت.';
+    if (/failed to fetch|networkerror/i.test(s)) return 'تعذر الاتصال بالخادم — تحقق من اتصال الإنترنت.';
     if (/jwt expired/i.test(s)) return 'انتهت الجلسة — يرجى المحاولة مجدداً.';
     if (/rate limit|too many requests/i.test(s)) return 'طلبات كثيرة خلال وقت قصير — انتظر قليلاً ثم أعد المحاولة.';
     if (/suspended|تجميد/i.test(s)) return 'تم تجميد الحساب من قبل مدير القسم.';
@@ -526,7 +526,7 @@
     updateHeader();
     const main = document.getElementById('app-main');
     if (!cfg) {
-      main.innerHTML = '<div class="card"><div class="notice n-warn">بوابة المخولين جاهزة، بانتظار ربطها بمشروع Supabase الثاني عبر <strong>نشر_بوابة_المخولين.bat</strong>.</div></div>';
+      main.innerHTML = '<div class="card"><div class="notice n-warn">بوابة المخولين قيد التهيئة حالياً — يرجى مراجعة قسم الصيدلة.</div></div>';
       return;
     }
     const banners = renderTopBanners();
