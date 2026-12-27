@@ -21,6 +21,14 @@
   let isOffline = !navigator.onLine;
   let usingOfflineCache = false;
   let cacheSavedAt = 0;
+  let swReloading = false;
+  let swPendingReload = false;
+  const SOURCE_BADGES = {
+    allocation: { label: 'تحصيص من القسم', cls: 'b-teal' },
+    purchase: { label: 'مشتريات فرعية', cls: 'b-warn' },
+    transfer: { label: 'مناقلة', cls: 'b-warn' },
+    stock_check: { label: 'جرد رصيد حالي', cls: 'b-ok' }
+  };
 
   function sGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function sSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -266,10 +274,13 @@
       }
 
       if (profile && profile.status === 'approved') {
-        const [qs, rs] = await Promise.all([
-          sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=id,cycle_id,institution_id,stage_no,stage_label,query_type,material_code,material_name,unit,batch_no,expiry_date,prompt_note,sent_at,status&order=sent_at.desc'),
-          sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30')
-        ]);
+        let qs;
+        try {
+          qs = await sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=id,cycle_id,institution_id,stage_no,stage_label,query_type,source_type,material_code,material_name,unit,batch_no,expiry_date,prompt_note,sent_at,status&order=sent_at.desc');
+        } catch (qErr) {
+          qs = await sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=id,cycle_id,institution_id,stage_no,stage_label,query_type,material_code,material_name,unit,batch_no,expiry_date,prompt_note,sent_at,status&order=sent_at.desc');
+        }
+        const rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30');
         pendingQueries = Array.isArray(qs) ? qs : [];
         historyResponses = Array.isArray(rs) ? rs : [];
       } else {
@@ -439,14 +450,21 @@
       ${dashTab === 'pending' ? (
         pendingQueries.length ? pendingQueries.map((q) => {
           const isReceipt = q.query_type === 'receipt_confirm';
+          const srcType = String(q.source_type || 'allocation');
+          const srcMeta = SOURCE_BADGES[srcType] || SOURCE_BADGES.allocation;
+          const isStockCheck = srcType === 'stock_check';
           let draft = null;
           try { draft = JSON.parse(sGet('nh_reps_draft_' + q.id) || 'null'); } catch (e) { draft = null; }
+          const dOpen = (draft && draft.openingStockQty !== undefined && draft.openingStockQty !== '') ? String(draft.openingStockQty) : '0';
           const dQty = draft && draft.qty !== undefined ? String(draft.qty) : '';
           const dDate = (draft && draft.eventDate) ? String(draft.eventDate) : getTodayYmd();
           const dSo = (draft && draft.stockoutDate) ? String(draft.stockoutDate) : '';
           const dDmg = (draft && draft.damagedQty !== undefined && draft.damagedQty !== '') ? String(draft.damagedQty) : '0';
           const dNotes = (draft && draft.notes) ? String(draft.notes) : '';
           const showSo = !isReceipt && dQty !== '' && Number(dQty) === 0;
+          const qtyLabel = isReceipt
+            ? (isStockCheck ? 'الرصيد المتوفر حالياً لديكم في المخزن' : (srcType === 'purchase' ? 'الكمية الواردة من المشتريات فعلياً' : (srcType === 'transfer' ? 'الكمية الواردة من المناقلة فعلياً' : 'الكمية الواردة المستلمة فعلياً لديكم')))
+            : 'الكمية المتبقية في رصيد المؤسسة حالياً';
           return `
             <div class="card">
               <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -461,23 +479,30 @@
                 </div>
                 <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;">
                   <span class="badge b-teal">${esc(q.stage_label)}</span>
+                  ${srcType !== 'allocation' ? `<span class="badge ${srcMeta.cls}">${esc(srcMeta.label)}</span>` : ''}
                   ${dQty !== '' ? '<span class="badge b-warn">💾 مسودة محفوظة</span>' : ''}
                 </div>
               </div>
               ${q.prompt_note ? `<div class="notice n-warn" style="margin-top:8px;">${esc(q.prompt_note)}</div>` : ''}
-              <form class="q-form" data-qid="${esc(q.id)}" data-qtype="${esc(q.query_type)}" style="margin-top:10px;">
+              <form class="q-form" data-qid="${esc(q.id)}" data-qtype="${esc(q.query_type)}" data-src="${esc(srcType)}" style="margin-top:10px;">
+                ${(isReceipt && !isStockCheck) ? `
+                  <div class="field">
+                    <label>الكمية الموجودة أصلاً قبل الاستلام (الرصيد السابق — 0 إن لم يوجد)</label>
+                    <input type="number" min="0" step="any" class="input ltr" name="openingStockQty" value="${esc(dOpen)}" placeholder="0">
+                  </div>
+                ` : ''}
                 <div class="field">
-                  <label>${isReceipt ? 'الكمية المستلمة فعلياً لديكم' : 'الكمية المتبقية في رصيد المؤسسة حالياً'}</label>
+                  <label>${qtyLabel}</label>
                   <input type="number" min="0" step="any" class="input ltr" name="qty" value="${esc(dQty)}" required placeholder="أدخل الرقم الفعلي فقط">
                 </div>
                 <div class="field">
-                  <label>${isReceipt ? 'تاريخ الاستلام الفعلي' : 'تاريخ الجرد الفعلي'}</label>
+                  <label>${isReceipt ? (isStockCheck ? 'تاريخ الجرد الحالي' : 'تاريخ الاستلام الفعلي') : 'تاريخ الجرد الفعلي'}</label>
                   <input type="date" class="input" name="eventDate" value="${esc(dDate)}" max="${getTodayYmd()}" required>
                 </div>
                 ${!isReceipt ? `
-                  <div class="field stockout-wrap${showSo ? '' : ' hidden'}">
-                    <label>تاريخ نفاذ المادة تقريباً (لأن المتبقي = 0)</label>
-                    <input type="date" class="input" name="stockoutDate" value="${esc(dSo)}" max="${getTodayYmd()}">
+                  <div class="field stockout-wrap${showSo ? '' : ' hidden'}" style="padding:10px;border:1.5px solid rgba(217,119,6,0.55);border-radius:12px;background:var(--warn-soft);">
+                    <label style="color:var(--warn);">⚠ إلزامي: تاريخ نفاذ المادة تقريباً (لأن المتبقي = 0)</label>
+                    <input type="date" class="input" name="stockoutDate" value="${esc(dSo)}" max="${getTodayYmd()}"${showSo ? ' required' : ''}>
                   </div>
                 ` : ''}
                 <div class="field">
@@ -727,11 +752,13 @@
       const qtyInp = form.querySelector('[name="qty"]');
       const soWrap = form.querySelector('.stockout-wrap');
       const saveDraft = () => {
+        const openEl = form.querySelector('[name="openingStockQty"]');
         const soEl = form.querySelector('[name="stockoutDate"]');
         const evEl = form.querySelector('[name="eventDate"]');
         const dmgEl = form.querySelector('[name="damagedQty"]');
         const ntEl = form.querySelector('[name="notes"]');
         sSet(draftKey, JSON.stringify({
+          openingStockQty: openEl ? openEl.value : '0',
           qty: qtyInp ? qtyInp.value : '',
           eventDate: evEl ? evEl.value : '',
           stockoutDate: soEl ? soEl.value : '',
@@ -744,11 +771,17 @@
       if (qtyInp && soWrap) {
         qtyInp.addEventListener('input', () => {
           const v = qtyInp.value;
-          soWrap.classList.toggle('hidden', v === '' || Number(v) !== 0);
+          const isZero = v !== '' && Number(v) === 0;
+          soWrap.classList.toggle('hidden', !isZero);
+          const soInput = soWrap.querySelector('[name="stockoutDate"]');
+          if (soInput) soInput.required = isZero;
         });
       }
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const isRec = form.dataset.qtype === 'receipt_confirm';
+        const openEl = form.querySelector('[name="openingStockQty"]');
+        const openingQty = openEl ? Math.max(0, Number(openEl.value) || 0) : 0;
         const qty = Number(qtyInp.value);
         if (!Number.isFinite(qty) || qty < 0) { toast('أدخل كمية صحيحة'); return; }
         const evDate = form.querySelector('[name="eventDate"]').value;
@@ -758,7 +791,12 @@
           return;
         }
         const soEl = form.querySelector('[name="stockoutDate"]');
-        const soVal = (qty === 0 && soEl && soEl.value) ? soEl.value : '';
+        const soVal = (!isRec && qty === 0 && soEl && soEl.value) ? soEl.value : '';
+        if (!isRec && qty === 0 && !soVal) {
+          toast('يرجى تحديد تاريخ نفاذ المادة تقريباً لأن الكمية المتبقية صفر');
+          if (soEl) soEl.focus();
+          return;
+        }
         if (soVal && soVal > evDate) {
           toast('تاريخ النفاذ لا يمكن أن يكون بعد تاريخ الجرد');
           return;
@@ -768,25 +806,49 @@
           toast('كمية التالف/المنتهي لا يمكن أن تكون سالبة');
           return;
         }
-        if (!window.confirm(`تأكيد إرسال الكمية: ${qty.toLocaleString('en-US')}؟`)) return;
+        const confirmMsg = (isRec && openingQty > 0)
+          ? `تأكيد الإرسال؟\nالرصيد السابق: ${openingQty.toLocaleString('en-US')}\nالكمية الواردة: ${qty.toLocaleString('en-US')}`
+          : `تأكيد إرسال الكمية: ${qty.toLocaleString('en-US')}؟`;
+        if (!window.confirm(confirmMsg)) return;
         const notes = form.querySelector('[name="notes"]').value.trim();
         const btn = form.querySelector('button[type="submit"]');
         const oldTxt = btn ? btn.textContent : '';
         if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
         try {
-          await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
-            method: 'POST',
-            body: {
-              p_query_id: qid,
-              p_reported_qty: qty,
-              p_event_date: evDate,
-              p_stockout_date: soVal || null,
-              p_damaged_qty: dmg,
-              p_notes: notes
+          try {
+            await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
+              method: 'POST',
+              body: {
+                p_query_id: qid,
+                p_reported_qty: qty,
+                p_event_date: evDate,
+                p_stockout_date: soVal || null,
+                p_damaged_qty: dmg,
+                p_notes: notes,
+                p_opening_stock_qty: isRec ? openingQty : 0
+              }
+            });
+          } catch (rpcErr) {
+            if (/PGRST202|p_opening_stock_qty|Could not find/i.test(String(rpcErr.message || ''))) {
+              const fbNotes = (isRec && openingQty > 0) ? `[رصيد سابق: ${openingQty}] ${notes}`.trim() : notes;
+              await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
+                method: 'POST',
+                body: {
+                  p_query_id: qid,
+                  p_reported_qty: qty,
+                  p_event_date: evDate,
+                  p_stockout_date: soVal || null,
+                  p_damaged_qty: dmg,
+                  p_notes: fbNotes
+                }
+              });
+            } else {
+              throw rpcErr;
             }
-          });
+          }
           sDel(draftKey);
           toast('تم إرسال الرد بنجاح ✓');
+          if (swPendingReload) { window.location.reload(); return; }
           await loadProfileAndData();
           render();
         } catch (err) {
@@ -807,7 +869,22 @@
       render();
     });
     if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol)) {
-      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || swReloading) return;
+        const ae = document.activeElement;
+        const typing = ae && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName);
+        if (typing) {
+          swPendingReload = true;
+          toast('✨ يتوفر تحديث جديد — سيتم التطبيق تلقائياً فور حفظ/إرسال الإدخال.');
+          return;
+        }
+        swReloading = true;
+        window.location.reload();
+      });
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+        .then((reg) => { try { reg.update(); } catch (e) {} })
+        .catch(() => {});
     }
     await loadConfig();
     if (cfg) {
