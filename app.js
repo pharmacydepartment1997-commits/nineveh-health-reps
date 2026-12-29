@@ -280,7 +280,12 @@
         } catch (qErr) {
           qs = await sbFetch('/rest/v1/nh_stock_queries?status=eq.pending&select=id,cycle_id,institution_id,stage_no,stage_label,query_type,material_code,material_name,unit,batch_no,expiry_date,prompt_note,sent_at,status&order=sent_at.desc');
         }
-        const rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30');
+        let rs;
+        try {
+          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type,source_type)&order=submitted_at.desc&limit=30');
+        } catch (rErr) {
+          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30');
+        }
         pendingQueries = Array.isArray(qs) ? qs : [];
         historyResponses = Array.isArray(rs) ? rs : [];
       } else {
@@ -513,7 +518,7 @@
                   <label>ملاحظة (اختياري)</label>
                   <input type="text" class="input" name="notes" value="${esc(dNotes)}" placeholder="نقص، تلف، أو أي توضيح">
                 </div>
-                <button type="submit" class="btn btn-primary">${isReceipt ? 'إرسال الكمية المستلمة' : 'إرسال الكمية المتبقية'}</button>
+                <button type="submit" class="btn btn-primary">${isReceipt ? (isStockCheck ? 'إرسال الرصيد الحالي' : 'إرسال الكمية المستلمة') : 'إرسال الكمية المتبقية'}</button>
               </form>
             </div>
           `;
@@ -522,7 +527,7 @@
         historyResponses.length ? historyResponses.map((r) => {
           const qInfo = r.nh_stock_queries || {};
           const matName = qInfo.material_name || 'مادة مخزنية';
-          const stageLbl = qInfo.stage_label || (qInfo.query_type === 'receipt_confirm' ? 'تأكيد استلام' : 'جرد متبقٍ');
+          const stageLbl = qInfo.stage_label || (qInfo.query_type === 'receipt_confirm' ? (qInfo.source_type === 'stock_check' ? 'جرد رصيد حالي' : 'تأكيد استلام') : 'جرد متبقٍ');
           const unitTxt = qInfo.unit ? ` ${esc(qInfo.unit)}` : '';
           return `
           <div class="card">
