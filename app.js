@@ -5,6 +5,9 @@
   const PENDING_REG_KEY = 'nh_reps_pending_reg_v1';
   const THEME_KEY = 'nh_reps_theme_v1';
   const INSTALL_DISMISS_KEY = 'nh_reps_install_dismissed_v1';
+  const WELCOME_SEEN_KEY = 'nh_reps_welcome_v1_seen';
+  const ABOUT_DISCLAIMER_FULL = 'هذا التطبيق هو أداة رقمية مساندة غير رسمية وُضعت لتبسيط الرقابة والمتابعة وتوحيد المواقف وتقليل العبء الإداري، ولا يُعدّ وثيقة رسمية ولا يُغني بأي حال عن الكتب والمخاطبات الرسمية أو السجلات المخزنية المعتمدة. جميع الأرقام والمؤشرات المعروضة فيه استرشادية وتخضع للتدقيق والاعتماد وفق السجلات والكتب الرسمية فقط.';
+  const ABOUT_DISCLAIMER_SHORT = 'تنويه: هذا التطبيق أداة رقمية مساندة غير رسمية لتبسيط المتابعة والمواقف، ولا يُغني عن المخاطبات والكتب الرسمية المعتمدة.';
 
   let cfg = null;
   let session = null;
@@ -344,9 +347,11 @@
       sub.textContent = 'دائرة صحة نينوى / قسم الصيدلة';
     }
     const themeBtnHtml = '<button type="button" class="icon-btn" id="btn-theme" title="تبديل المظهر" aria-label="تبديل المظهر">◐</button>';
+    const aboutBtnHtml = '<button type="button" class="icon-btn" id="btn-about" title="حول التطبيق والدليل" aria-label="حول التطبيق والدليل">ⓘ</button>';
     if (session) {
       act.innerHTML = `
         <button type="button" class="icon-btn" id="btn-refresh" aria-label="تحديث">↻</button>
+        ${aboutBtnHtml}
         ${themeBtnHtml}
         <button type="button" class="icon-btn" id="btn-logout">خروج</button>
       `;
@@ -365,10 +370,110 @@
         render();
       };
     } else {
-      act.innerHTML = themeBtnHtml;
+      act.innerHTML = aboutBtnHtml + themeBtnHtml;
     }
+    const ab = document.getElementById('btn-about');
+    if (ab) ab.onclick = openRepsAboutModal;
     const tb = document.getElementById('btn-theme');
     if (tb) tb.onclick = () => applyTheme(!document.documentElement.classList.contains('dark'));
+  }
+
+  async function openRepsAboutModal() {
+    const ov = document.getElementById('reps-about-overlay');
+    const body = document.getElementById('reps-about-body');
+    if (!ov || !body) return;
+    const canMsg = Boolean(session && profile && profile.status === 'approved');
+    body.innerHTML = `
+      <div class="notice n-warn" style="line-height:1.75;">
+        <strong>⚠ تنويه وإخلاء مسؤولية مهم:</strong><br>${esc(ABOUT_DISCLAIMER_FULL)}
+      </div>
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
+        <div style="font-weight:900;margin-bottom:4px;">حول البوابة — الإصدار <span class="mono">v2.26.7</span></div>
+        <div style="color:var(--muted);">واجهة مساندة مخصّصة لمخولي المؤسسات الصحية لاستلام استعلامات الأرصدة والإجابة عنها بسهولة وسرية تامة.</div>
+      </div>
+      <details open style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.75;margin-bottom:10px;">
+        <summary style="font-weight:900;cursor:pointer;">📖 دليل الاستخدام السريع</summary>
+        <ul style="margin:6px 0 0;padding-right:18px;">
+          <li><strong>تأكيد الاستلام:</strong> يُسجّل الكمية المستلمة فعلياً من المؤسسة وتاريخها.</li>
+          <li><strong>استعلام الرصيد:</strong> يُسجّل الكمية المتبقية وقت الإجابة، مع إمكانية إضافة <strong>+ مناقلة (صادرة/واردة)</strong> أو <strong>+ تالف / منتهي</strong> حتى لا تُحسب ضمن الصرف الفعلي.</li>
+          <li><strong>إبلاغ عاجل:</strong> استخدم زر البلاغ لإشعار قسم الصيدلة فوراً عن أي شحّ حرج أو فائض قريب الانتهاء.</li>
+          <li><strong>التثبيت على الهاتف:</strong> من متصفح Chrome على أندرويد (تثبيت التطبيق)، أو من Safari على آيفون (مشاركة ← إضافة إلى الشاشة الرئيسية).</li>
+        </ul>
+      </details>
+      <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:12px;">
+        <div style="font-weight:900;font-size:13px;margin-bottom:6px;">✉️ إرسال رسالة أو ملاحظة لإدارة النظام</div>
+        ${canMsg ? `
+          <form id="form-reps-support">
+            <div class="field">
+              <label>التصنيف</label>
+              <select class="select" id="rs-cat">
+                <option value="feedback">ملاحظة عامة</option>
+                <option value="issue">مشكلة تقنية</option>
+                <option value="suggestion">اقتراح تطوير</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>نص الرسالة</label>
+              <textarea class="textarea" id="rs-msg" rows="3" maxlength="1500" required placeholder="اكتب رسالتك هنا — تصل مباشرة إلى لوحة إدارة النظام فقط..."></textarea>
+            </div>
+            <button type="submit" class="btn btn-primary" id="rs-submit">إرسال الرسالة لإدارة النظام</button>
+          </form>
+          <div id="rs-history" style="margin-top:10px;"></div>
+        ` : `
+          <div class="notice n-warn" style="margin-bottom:0;">تُفعّل خانة مراسلة إدارة النظام تلقائياً بعد تسجيل الدخول واعتماد حسابك.</div>
+        `}
+      </div>
+    `;
+    ov.classList.remove('hidden');
+
+    if (canMsg) {
+      const histEl = body.querySelector('#rs-history');
+      const loadSent = async () => {
+        if (!histEl) return;
+        try {
+          const rows = await sbFetch('/rest/v1/nh_support_messages?select=id,category,message_text,status,created_at&order=created_at.desc&limit=5');
+          if (!Array.isArray(rows) || !rows.length) { histEl.innerHTML = ''; return; }
+          histEl.innerHTML = `<div style="font-size:11.5px;font-weight:800;color:var(--muted);margin-bottom:4px;">آخر رسائلك المرسلة:</div>` + rows.map((r) => {
+            const st = r.status === 'unread' ? 'بانتظار القراءة' : 'تمت القراءة ✓';
+            return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:7px 9px;font-size:11.5px;margin-bottom:5px;">
+              <div style="display:flex;justify-content:space-between;color:var(--muted);margin-bottom:2px;"><span class="mono">${esc(String(r.created_at || '').slice(0, 10))}</span><span>${st}</span></div>
+              <div style="white-space:pre-wrap;">${esc(r.message_text || '')}</div>
+            </div>`;
+          }).join('');
+        } catch (e) { histEl.innerHTML = ''; }
+      };
+      loadSent();
+
+      const fSup = body.querySelector('#form-reps-support');
+      if (fSup) {
+        fSup.onsubmit = async (e) => {
+          e.preventDefault();
+          const btn = body.querySelector('#rs-submit');
+          const cat = body.querySelector('#rs-cat').value;
+          const msg = body.querySelector('#rs-msg').value.trim();
+          if (msg.length < 3) { toast('يرجى كتابة نص رسالة واضح (3 أحرف على الأقل)'); return; }
+          if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
+          try {
+            await sbFetch('/rest/v1/rpc/nh_submit_support_message', {
+              method: 'POST',
+              body: { p_app_kind: 'reps', p_category: cat, p_message: msg }
+            });
+            body.querySelector('#rs-msg').value = '';
+            toast('تم إرسال رسالتك إلى إدارة النظام بنجاح ✓');
+            await loadSent();
+          } catch (err) {
+            const m = String((err && err.message) || '');
+            if (/nh_submit_support_message|does not exist|schema cache|404/i.test(m)) {
+              toast('خدمة الرسائل قيد التفعيل حالياً من إدارة النظام');
+            } else {
+              toast('تعذر الإرسال: ' + translateAuthError(m));
+            }
+          } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'إرسال الرسالة لإدارة النظام'; }
+          }
+        };
+      }
+    }
   }
 
   function renderAuthView() {
@@ -420,6 +525,8 @@
             <button type="button" class="btn btn-secondary" id="rg-back" style="margin-top:8px;">رجوع</button>
           </form>
         `)}
+        <div class="notice n-warn" style="margin-top:12px;margin-bottom:8px;font-size:11.5px;line-height:1.65;">${esc(ABOUT_DISCLAIMER_SHORT)}</div>
+        <button type="button" class="btn btn-secondary" id="btn-auth-about">ℹ️ حول التطبيق وإخلاء المسؤولية ودليل الاستخدام</button>
       </div>
     `;
   }
@@ -464,6 +571,18 @@
   }
 
   function renderDashboardView() {
+    const showWelcome = !sGet(WELCOME_SEEN_KEY);
+    const welcomeHtml = showWelcome ? `
+      <div class="card" style="border:1.5px solid rgba(13,148,136,0.45);background:linear-gradient(155deg,var(--surface) 0%,var(--teal-soft) 100%);">
+        <div style="font-size:14px;font-weight:900;color:var(--teal-text);margin-bottom:6px;">أهلاً بك في بوابة مخولي المؤسسات 👋</div>
+        <ul style="margin:0 0 8px;padding-right:18px;font-size:12.5px;line-height:1.7;">
+          <li>أجب على الاستعلامات المطلوبة بدقة حسب الرصيد الفعلي المتوفر بالمخزن.</li>
+          <li>عند استعلام الرصيد استخدم <strong>+ مناقلة</strong> أو <strong>+ تالف</strong> لفصل الحركات غير الاستهلاكية.</li>
+          <li>هذه أداة مساندة غير رسمية، ويمكنك مراسلة الإدارة أو قراءة الدليل في أي وقت من زر <strong>ⓘ</strong> بالأعلى.</li>
+        </ul>
+        <button type="button" class="btn btn-primary" id="btn-dismiss-welcome">فهمت — لا تظهرها مجدداً</button>
+      </div>
+    ` : '';
     const noticesHtml = transferNotices.length ? transferNotices.map((nt) => `
       <div class="card" style="border:1.5px solid rgba(13,148,136,0.5);background:linear-gradient(155deg,var(--surface) 0%,rgba(13,148,136,0.08) 100%);">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -512,6 +631,7 @@
     `;
 
     return `
+      ${welcomeHtml}
       ${noticesHtml}
       ${alertFormHtml}
       <div class="tabs">
@@ -728,6 +848,8 @@
   }
 
   function bindAuthEvents() {
+    const authAboutBtn = document.getElementById('btn-auth-about');
+    if (authAboutBtn) authAboutBtn.onclick = openRepsAboutModal;
     document.getElementById('tab-login').onclick = () => { authTab = 'login'; render(); };
     document.getElementById('tab-register').onclick = async () => {
       authTab = 'register';
@@ -854,6 +976,8 @@
   }
 
   function bindDashEvents() {
+    const dismissWelcome = document.getElementById('btn-dismiss-welcome');
+    if (dismissWelcome) dismissWelcome.onclick = () => { sSet(WELCOME_SEEN_KEY, '1'); render(); };
     document.getElementById('dtab-pending').onclick = () => { dashTab = 'pending'; render(); };
     document.getElementById('dtab-history').onclick = () => { dashTab = 'history'; render(); };
 
@@ -1097,6 +1221,10 @@
 
   async function init() {
     if (sGet(THEME_KEY) === 'dark') applyTheme(true);
+    const aboutClose = document.getElementById('reps-about-close');
+    const aboutOv = document.getElementById('reps-about-overlay');
+    if (aboutClose && aboutOv) aboutClose.onclick = () => aboutOv.classList.add('hidden');
+    if (aboutOv) aboutOv.onclick = (e) => { if (e.target === aboutOv) aboutOv.classList.add('hidden'); };
     window.addEventListener('online', () => { isOffline = false; render(); });
     window.addEventListener('offline', () => { isOffline = true; render(); });
     window.addEventListener('beforeinstallprompt', (e) => {
