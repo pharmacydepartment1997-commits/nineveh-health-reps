@@ -16,6 +16,9 @@
   let dashTab = 'pending'; // 'pending' | 'history'
   let pendingQueries = [];
   let historyResponses = [];
+  let transferNotices = [];
+  let repAlerts = [];
+  let showAlertForm = false;
   let toastTimer = null;
   let deferredInstallPrompt = null;
   let isOffline = !navigator.onLine;
@@ -282,21 +285,29 @@
         }
         let rs;
         try {
-          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type,source_type)&order=submitted_at.desc&limit=30');
+          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,opening_stock_qty,reported_qty,event_date,stockout_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type,source_type)&order=submitted_at.desc&limit=30');
         } catch (rErr) {
           rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30');
         }
+        const [tnRows, alRows] = await Promise.all([
+          sbFetch('/rest/v1/nh_transfer_notices?status=eq.active&order=sent_at.desc&limit=20').catch(() => []),
+          sbFetch('/rest/v1/nh_rep_alerts?order=created_at.desc&limit=15').catch(() => [])
+        ]);
         pendingQueries = Array.isArray(qs) ? qs : [];
         historyResponses = Array.isArray(rs) ? rs : [];
+        transferNotices = Array.isArray(tnRows) ? tnRows : [];
+        repAlerts = Array.isArray(alRows) ? alRows : [];
       } else {
         pendingQueries = [];
         historyResponses = [];
+        transferNotices = [];
+        repAlerts = [];
       }
       usingOfflineCache = false;
       cacheSavedAt = Date.now();
       const ck = cacheKeyForSession();
       if (ck && profile) {
-        sSet(ck, JSON.stringify({ savedAt: cacheSavedAt, profile, pendingQueries, historyResponses }));
+        sSet(ck, JSON.stringify({ savedAt: cacheSavedAt, profile, pendingQueries, historyResponses, transferNotices, repAlerts }));
       }
     } catch (netErr) {
       const ck = cacheKeyForSession();
@@ -308,6 +319,8 @@
             profile = cached.profile;
             pendingQueries = Array.isArray(cached.pendingQueries) ? cached.pendingQueries : [];
             historyResponses = Array.isArray(cached.historyResponses) ? cached.historyResponses : [];
+            transferNotices = Array.isArray(cached.transferNotices) ? cached.transferNotices : [];
+            repAlerts = Array.isArray(cached.repAlerts) ? cached.repAlerts : [];
             usingOfflineCache = true;
             cacheSavedAt = Number(cached.savedAt) || 0;
             restored = true;
@@ -447,7 +460,56 @@
   }
 
   function renderDashboardView() {
+    const noticesHtml = transferNotices.length ? transferNotices.map((nt) => `
+      <div class="card" style="border:1.5px solid rgba(13,148,136,0.5);background:linear-gradient(155deg,var(--surface) 0%,rgba(13,148,136,0.08) 100%);">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div style="font-size:14px;font-weight:900;color:var(--teal-text);">💡 مقترح مناقلة من قسم الصيدلة</div>
+          <span class="badge b-teal">${esc((nt.sent_at || '').slice(0, 10))}</span>
+        </div>
+        <div style="font-size:13.5px;margin-top:6px;line-height:1.65;">
+          <div><strong>المادة:</strong> ${esc(nt.material_name)}${nt.material_code ? ` <span class="mono" style="font-size:11px;color:var(--muted)">(${esc(nt.material_code)})</span>` : ''}</div>
+          <div><strong>الكمية المقترحة:</strong> ${Number(nt.suggested_qty || 0).toLocaleString('en-US')}${nt.unit ? ' ' + esc(nt.unit) : ''}</div>
+          <div><strong>المصدر:</strong> ${nt.donor_institution_name ? esc(nt.donor_institution_name) : 'متوفر فائض للمناقلة عبر قسم الصيدلة'}</div>
+          ${nt.director_note ? `<div><strong>ملاحظة:</strong> ${esc(nt.director_note)}</div>` : ''}
+        </div>
+        <div class="notice n-warn" style="margin-top:8px;margin-bottom:8px;">
+          ${esc(nt.footer_text || 'يرجى اتباع الإجراءات المعتمدة في حال رغبتكم بالمناقلة.')}
+        </div>
+        <button type="button" class="btn btn-secondary btn-ack-notice" data-nid="${esc(nt.id)}" style="width:100%;">تم الاطلاع ✓</button>
+      </div>
+    `).join('') : '';
+
+    const alertFormHtml = `
+      <div style="margin-bottom:10px;">
+        <button type="button" class="btn ${showAlertForm ? 'btn-secondary' : 'btn-primary'}" id="btn-toggle-rep-alert" style="width:100%;background:${showAlertForm ? '' : '#b91c1c'};">
+          ${showAlertForm ? 'إخفاء نموذج البلاغ العاجل' : '🚨 إبلاغ عاجل للقسم (شحّ / فائض وصلاحية)'}
+        </button>
+        ${showAlertForm ? `
+          <div class="card" style="margin-top:8px;border:1.5px solid rgba(220,38,38,0.35);">
+            <form id="form-rep-alert">
+              <div class="field">
+                <label>نوع البلاغ</label>
+                <select class="input" id="ra-type">
+                  <option value="urgent_shortage">🔴 إنذار شحّ عاجل (قريبة النفاذ أو نفدت)</option>
+                  <option value="surplus_expiry">🟢 إبلاغ عن فائض أو قرب نفاذ صلاحية (متاحة للمناقلة)</option>
+                </select>
+              </div>
+              <div class="field"><label>اسم المادة</label><input type="text" class="input" id="ra-mat" required placeholder="مثال: Insulin / Ceftriaxone"></div>
+              <div class="field"><label>الكمية المتوفرة حالياً (اختياري)</label><input type="number" min="0" step="any" class="input ltr" id="ra-qty" value="0"></div>
+              <div class="field"><label>الوحدة (اختياري)</label><input type="text" class="input" id="ra-unit" placeholder="علبة / فيال / حبة"></div>
+              <div class="field"><label>الرمز الوطني (اختياري)</label><input type="text" class="input ltr" id="ra-code"></div>
+              <div class="field"><label>تاريخ انتهاء الصلاحية (مهم للفائض)</label><input type="date" class="input" id="ra-exp"></div>
+              <div class="field"><label>ملاحظة</label><input type="text" class="input" id="ra-notes" placeholder="أي توضيح مهم لقسم الصيدلة"></div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">إرسال البلاغ لقسم الصيدلة</button>
+            </form>
+          </div>
+        ` : ''}
+      </div>
+    `;
+
     return `
+      ${noticesHtml}
+      ${alertFormHtml}
       <div class="tabs">
         <button type="button" class="tab-btn${dashTab === 'pending' ? ' active' : ''}" id="dtab-pending">الاستعلامات المطلوبة (${pendingQueries.length})</button>
         <button type="button" class="tab-btn${dashTab === 'history' ? ' active' : ''}" id="dtab-history">سجل إجابات المؤسسة (${historyResponses.length})</button>
@@ -524,11 +586,12 @@
           `;
         }).join('') : '<div class="card empty">لا توجد استعلامات معلّقة حالياً لمؤسستك ✓</div>'
       ) : (
-        historyResponses.length ? historyResponses.map((r) => {
+        (historyResponses.length ? historyResponses.map((r, rIdx) => {
           const qInfo = r.nh_stock_queries || {};
           const matName = qInfo.material_name || 'مادة مخزنية';
           const stageLbl = qInfo.stage_label || (qInfo.query_type === 'receipt_confirm' ? (qInfo.source_type === 'stock_check' ? 'جرد رصيد حالي' : 'تأكيد استلام') : 'جرد متبقٍ');
           const unitTxt = qInfo.unit ? ` ${esc(qInfo.unit)}` : '';
+          const openQty = Number(r.opening_stock_qty) || 0;
           return `
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -540,14 +603,31 @@
             </div>
             <div style="font-size:13px;font-weight:800;margin-top:6px;">
               الكمية المبلّغ عنها: ${Number(r.reported_qty).toLocaleString('en-US')}${unitTxt}
+              ${openQty > 0 ? `<div style="font-size:12px;color:var(--teal-text);font-weight:700;">الرصيد السابق قبل الاستلام: ${openQty.toLocaleString('en-US')}${unitTxt}</div>` : ''}
             </div>
             <div style="font-size:12px;color:var(--muted);margin-top:4px;">
               تاريخ القراءة: <span class="mono">${esc(r.event_date)}</span> • بواسطة: ${esc(r.rep_full_name)}
+              ${r.stockout_date ? ` • تاريخ النفاذ: <span class="mono">${esc(r.stockout_date)}</span>` : ''}
               ${Number(r.damaged_or_expired_qty) > 0 ? ` • تالف/منتهي: ${Number(r.damaged_or_expired_qty)}` : ''}
             </div>
             ${r.notes ? `<div style="font-size:12px;margin-top:4px;">${esc(r.notes)}</div>` : ''}
+            <button type="button" class="mini-btn btn-copy-receipt" data-ridx="${rIdx}" style="margin-top:8px;">📋 نسخ إيصال الرد</button>
           </div>`;
-        }).join('') : '<div class="card empty">لا يوجد سجل إجابات بعد.</div>'
+        }).join('') : '<div class="card empty">لا يوجد سجل إجابات بعد.</div>') +
+        (repAlerts.length ? `
+          <div style="font-size:13px;font-weight:900;margin:14px 4px 8px;">البلاغات العاجلة المرسلة من مؤسستكم (${repAlerts.length})</div>
+          ${repAlerts.map((al) => {
+            const isSurp = al.alert_type === 'surplus_expiry';
+            const stLbl = al.status === 'resolved' ? 'تمت المعالجة ✓' : (al.status === 'reviewed' ? 'قيد المراجعة' : 'مفتوح');
+            return `<div class="card">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+                <strong>${esc(al.material_name)}</strong>
+                <span class="badge ${isSurp ? 'b-ok' : 'b-err'}">${isSurp ? 'فائض / صلاحية' : 'شحّ عاجل'}</span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);margin-top:4px;">الكمية: ${Number(al.current_qty || 0).toLocaleString('en-US')} ${esc(al.unit || '')}${al.expiry_date ? ` • الصلاحية: ${esc(al.expiry_date)}` : ''} • الحالة: <b>${stLbl}</b></div>
+            </div>`;
+          }).join('')}
+        ` : '')
       )}
     `;
   }
@@ -750,6 +830,78 @@
   function bindDashEvents() {
     document.getElementById('dtab-pending').onclick = () => { dashTab = 'pending'; render(); };
     document.getElementById('dtab-history').onclick = () => { dashTab = 'history'; render(); };
+
+    const toggleAlertBtn = document.getElementById('btn-toggle-rep-alert');
+    if (toggleAlertBtn) toggleAlertBtn.onclick = () => { showAlertForm = !showAlertForm; render(); };
+    const alertForm = document.getElementById('form-rep-alert');
+    if (alertForm) {
+      alertForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = alertForm.querySelector('button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = 'جاري الإرسال...'; }
+        try {
+          await sbFetch('/rest/v1/rpc/nh_submit_rep_alert', {
+            method: 'POST',
+            body: {
+              p_alert_type: document.getElementById('ra-type').value,
+              p_material_name: document.getElementById('ra-mat').value.trim(),
+              p_current_qty: Number(document.getElementById('ra-qty').value) || 0,
+              p_unit: document.getElementById('ra-unit').value.trim(),
+              p_material_code: document.getElementById('ra-code').value.trim(),
+              p_expiry_date: document.getElementById('ra-exp').value || null,
+              p_notes: document.getElementById('ra-notes').value.trim()
+            }
+          });
+          showAlertForm = false;
+          toast('تم إرسال البلاغ العاجل لقسم الصيدلة ✓');
+          await loadProfileAndData();
+          render();
+        } catch (err) {
+          toast('تعذر إرسال البلاغ: ' + translateAuthError(err.message));
+          if (btn) { btn.disabled = false; btn.textContent = 'إرسال البلاغ لقسم الصيدلة'; }
+        }
+      };
+    }
+    document.querySelectorAll('.btn-ack-notice').forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await sbFetch('/rest/v1/rpc/nh_ack_transfer_notice', {
+            method: 'POST',
+            body: { p_notice_id: btn.dataset.nid }
+          });
+          transferNotices = transferNotices.filter((n) => n.id !== btn.dataset.nid);
+          toast('تم تسجيل اطلاعكم على مقترح المناقلة ✓');
+          render();
+        } catch (err) {
+          toast('تعذر التحديث: ' + translateAuthError(err.message));
+          btn.disabled = false;
+        }
+      };
+    });
+    document.querySelectorAll('.btn-copy-receipt').forEach((btn) => {
+      btn.onclick = async () => {
+        const r = historyResponses[Number(btn.dataset.ridx)];
+        if (!r) return;
+        const qi = r.nh_stock_queries || {};
+        const txt = [
+          'إيصال إبلاغ مخزني — دائرة صحة نينوى / قسم الصيدلة',
+          `المؤسسة: ${(profile && profile.institution_name) || ''}`,
+          `المادة: ${qi.material_name || ''}${qi.material_code ? ' (' + qi.material_code + ')' : ''}`,
+          `نوع القراءة: ${qi.stage_label || ''}`,
+          Number(r.opening_stock_qty) > 0 ? `الرصيد السابق قبل الاستلام: ${r.opening_stock_qty}` : '',
+          `الكمية المبلّغ عنها: ${r.reported_qty} ${qi.unit || ''}`,
+          `تاريخ القراءة: ${r.event_date}`,
+          r.stockout_date ? `تاريخ النفاذ: ${r.stockout_date}` : '',
+          `بواسطة: ${r.rep_full_name}`
+        ].filter(Boolean).join('\n');
+        try {
+          if (navigator.share) { await navigator.share({ text: txt }); return; }
+          if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(txt); toast('تم نسخ إيصال الرد ✓'); return; }
+        } catch (e) {}
+        toast('تعذر النسخ التلقائي');
+      };
+    });
 
     document.querySelectorAll('.q-form').forEach((form) => {
       const qid = form.dataset.qid;
