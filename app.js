@@ -285,9 +285,13 @@
         }
         let rs;
         try {
-          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,opening_stock_qty,reported_qty,event_date,stockout_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type,source_type)&order=submitted_at.desc&limit=30');
+          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,opening_stock_qty,transferred_out_qty,transferred_in_qty,reported_qty,event_date,stockout_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type,source_type)&order=submitted_at.desc&limit=30');
         } catch (rErr) {
-          rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30');
+          try {
+            rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,opening_stock_qty,reported_qty,event_date,stockout_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type,source_type)&order=submitted_at.desc&limit=30');
+          } catch (rErr2) {
+            rs = await sbFetch('/rest/v1/nh_stock_responses?select=id,query_id,reported_qty,event_date,damaged_or_expired_qty,rep_full_name,notes,submitted_at,nh_stock_queries(material_name,material_code,unit,stage_label,query_type)&order=submitted_at.desc&limit=30');
+          }
         }
         const [tnRows, alRows] = await Promise.all([
           sbFetch('/rest/v1/nh_transfer_notices?status=eq.active&order=sent_at.desc&limit=20').catch(() => []),
@@ -527,8 +531,12 @@
           const dDate = (draft && draft.eventDate) ? String(draft.eventDate) : getTodayYmd();
           const dSo = (draft && draft.stockoutDate) ? String(draft.stockoutDate) : '';
           const dDmg = (draft && draft.damagedQty !== undefined && draft.damagedQty !== '') ? String(draft.damagedQty) : '0';
+          const dTrOut = (draft && draft.transferredOutQty !== undefined && draft.transferredOutQty !== '') ? String(draft.transferredOutQty) : '0';
+          const dTrIn = (draft && draft.transferredInQty !== undefined && draft.transferredInQty !== '') ? String(draft.transferredInQty) : '0';
           const dNotes = (draft && draft.notes) ? String(draft.notes) : '';
           const showSo = !isReceipt && dQty !== '' && Number(dQty) === 0;
+          const showTr = !isReceipt && (Number(dTrOut) > 0 || Number(dTrIn) > 0);
+          const showDmg = Number(dDmg) > 0;
           const qtyLabel = isReceipt
             ? (isStockCheck ? 'الرصيد المتوفر حالياً لديكم في المخزن' : (srcType === 'purchase' ? 'الكمية الواردة من المشتريات فعلياً' : (srcType === 'transfer' ? 'الكمية الواردة من المناقلة فعلياً' : 'الكمية الواردة المستلمة فعلياً لديكم')))
             : 'الكمية المتبقية في رصيد المؤسسة حالياً';
@@ -572,8 +580,24 @@
                     <input type="date" class="input" name="stockoutDate" value="${esc(dSo)}" max="${getTodayYmd()}"${showSo ? ' required' : ''}>
                   </div>
                 ` : ''}
-                <div class="field">
-                  <label>كمية تالفة أو منتهية الصلاحية (اختياري)</label>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px;">
+                  ${!isReceipt ? `<button type="button" class="mini-btn btn-tog-transfer" style="${showTr ? 'border-color:var(--teal);color:var(--teal-text);' : ''}">🔄 ${showTr ? 'إخفاء المناقلة' : '+ مناقلة (صادرة/واردة)'}</button>` : ''}
+                  <button type="button" class="mini-btn btn-tog-damage" style="${showDmg ? 'border-color:var(--warn);color:var(--warn);' : ''}">🗑 ${showDmg ? 'إخفاء التالف' : '+ تالف / منتهي'}</button>
+                </div>
+                ${!isReceipt ? `
+                  <div class="transfer-wrap${showTr ? '' : ' hidden'}" style="padding:10px;border:1px dashed var(--teal);border-radius:12px;background:var(--surface-2);margin-bottom:8px;">
+                    <div class="field" style="margin-bottom:8px;">
+                      <label>كمية مُناقَلة صادرة لجهة أخرى (تُطرح من المصروف الفعلي)</label>
+                      <input type="number" min="0" step="any" class="input ltr" name="transferredOutQty" value="${esc(dTrOut)}">
+                    </div>
+                    <div class="field" style="margin-bottom:0;">
+                      <label>كمية مُناقَلة واردة خلال الفترة (اختياري)</label>
+                      <input type="number" min="0" step="any" class="input ltr" name="transferredInQty" value="${esc(dTrIn)}">
+                    </div>
+                  </div>
+                ` : ''}
+                <div class="field damage-wrap${showDmg ? '' : ' hidden'}" style="padding:10px;border:1px dashed var(--warn);border-radius:12px;background:var(--warn-soft);margin-bottom:8px;">
+                  <label>كمية تالفة أو منتهية الصلاحية (تُطرح من المصروف الفعلي)</label>
                   <input type="number" min="0" step="any" class="input ltr" name="damagedQty" value="${esc(dDmg)}">
                 </div>
                 <div class="field">
@@ -608,6 +632,8 @@
             <div style="font-size:12px;color:var(--muted);margin-top:4px;">
               تاريخ القراءة: <span class="mono">${esc(r.event_date)}</span> • بواسطة: ${esc(r.rep_full_name)}
               ${r.stockout_date ? ` • تاريخ النفاذ: <span class="mono">${esc(r.stockout_date)}</span>` : ''}
+              ${Number(r.transferred_out_qty) > 0 ? ` • مُناقَل صادر: <b>${Number(r.transferred_out_qty)}</b>` : ''}
+              ${Number(r.transferred_in_qty) > 0 ? ` • مُناقَل وارد: <b>${Number(r.transferred_in_qty)}</b>` : ''}
               ${Number(r.damaged_or_expired_qty) > 0 ? ` • تالف/منتهي: ${Number(r.damaged_or_expired_qty)}` : ''}
             </div>
             ${r.notes ? `<div style="font-size:12px;margin-top:4px;">${esc(r.notes)}</div>` : ''}
@@ -892,6 +918,9 @@
           Number(r.opening_stock_qty) > 0 ? `الرصيد السابق قبل الاستلام: ${r.opening_stock_qty}` : '',
           `الكمية المبلّغ عنها: ${r.reported_qty} ${qi.unit || ''}`,
           `تاريخ القراءة: ${r.event_date}`,
+          Number(r.transferred_out_qty) > 0 ? `مُناقَل صادر: ${r.transferred_out_qty}` : '',
+          Number(r.transferred_in_qty) > 0 ? `مُناقَل وارد: ${r.transferred_in_qty}` : '',
+          Number(r.damaged_or_expired_qty) > 0 ? `تالف/منتهي: ${r.damaged_or_expired_qty}` : '',
           r.stockout_date ? `تاريخ النفاذ: ${r.stockout_date}` : '',
           `بواسطة: ${r.rep_full_name}`
         ].filter(Boolean).join('\n');
@@ -913,6 +942,8 @@
         const soEl = form.querySelector('[name="stockoutDate"]');
         const evEl = form.querySelector('[name="eventDate"]');
         const dmgEl = form.querySelector('[name="damagedQty"]');
+        const trOutEl = form.querySelector('[name="transferredOutQty"]');
+        const trInEl = form.querySelector('[name="transferredInQty"]');
         const ntEl = form.querySelector('[name="notes"]');
         sSet(draftKey, JSON.stringify({
           openingStockQty: openEl ? openEl.value : '0',
@@ -920,9 +951,27 @@
           eventDate: evEl ? evEl.value : '',
           stockoutDate: soEl ? soEl.value : '',
           damagedQty: dmgEl ? dmgEl.value : '0',
+          transferredOutQty: trOutEl ? trOutEl.value : '0',
+          transferredInQty: trInEl ? trInEl.value : '0',
           notes: ntEl ? ntEl.value : ''
         }));
       };
+      const togTrBtn = form.querySelector('.btn-tog-transfer');
+      const trWrap = form.querySelector('.transfer-wrap');
+      if (togTrBtn && trWrap) {
+        togTrBtn.onclick = () => {
+          const isHid = trWrap.classList.toggle('hidden');
+          togTrBtn.textContent = isHid ? '🔄 + مناقلة (صادرة/واردة)' : '🔄 إخفاء المناقلة';
+        };
+      }
+      const togDmgBtn = form.querySelector('.btn-tog-damage');
+      const dmgWrap = form.querySelector('.damage-wrap');
+      if (togDmgBtn && dmgWrap) {
+        togDmgBtn.onclick = () => {
+          const isHid = dmgWrap.classList.toggle('hidden');
+          togDmgBtn.textContent = isHid ? '🗑 + تالف / منتهي' : '🗑 إخفاء التالف';
+        };
+      }
       form.addEventListener('input', saveDraft);
       form.addEventListener('change', saveDraft);
       if (qtyInp && soWrap) {
@@ -959,12 +1008,21 @@
           return;
         }
         const dmg = Number(form.querySelector('[name="damagedQty"]').value) || 0;
-        if (dmg < 0) {
-          toast('كمية التالف/المنتهي لا يمكن أن تكون سالبة');
+        const trOutEl = form.querySelector('[name="transferredOutQty"]');
+        const trInEl = form.querySelector('[name="transferredInQty"]');
+        const trOut = (!isRec && trOutEl) ? (Number(trOutEl.value) || 0) : 0;
+        const trIn = (!isRec && trInEl) ? (Number(trInEl.value) || 0) : 0;
+        if (dmg < 0 || trOut < 0 || trIn < 0) {
+          toast('كميات التالف أو المناقلة لا يمكن أن تكون سالبة');
           return;
         }
-        const confirmMsg = (isRec && openingQty > 0)
-          ? `تأكيد الإرسال؟\nالرصيد السابق: ${openingQty.toLocaleString('en-US')}\nالكمية الواردة: ${qty.toLocaleString('en-US')}`
+        const extraLines = [];
+        if (isRec && openingQty > 0) extraLines.push(`الرصيد السابق: ${openingQty.toLocaleString('en-US')}`);
+        if (trOut > 0) extraLines.push(`مُناقَل صادر: ${trOut.toLocaleString('en-US')}`);
+        if (trIn > 0) extraLines.push(`مُناقَل وارد: ${trIn.toLocaleString('en-US')}`);
+        if (dmg > 0) extraLines.push(`تالف/منتهي: ${dmg.toLocaleString('en-US')}`);
+        const confirmMsg = extraLines.length
+          ? `تأكيد إرسال الكمية: ${qty.toLocaleString('en-US')}؟\n${extraLines.join('\n')}`
           : `تأكيد إرسال الكمية: ${qty.toLocaleString('en-US')}؟`;
         if (!window.confirm(confirmMsg)) return;
         const notes = form.querySelector('[name="notes"]').value.trim();
@@ -982,23 +1040,44 @@
                 p_stockout_date: soVal || null,
                 p_damaged_qty: dmg,
                 p_notes: notes,
-                p_opening_stock_qty: isRec ? openingQty : 0
+                p_opening_stock_qty: isRec ? openingQty : 0,
+                p_transferred_out_qty: trOut,
+                p_transferred_in_qty: trIn
               }
             });
           } catch (rpcErr) {
-            if (/PGRST202|p_opening_stock_qty|Could not find/i.test(String(rpcErr.message || ''))) {
-              const fbNotes = (isRec && openingQty > 0) ? `[رصيد سابق: ${openingQty}] ${notes}`.trim() : notes;
-              await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
-                method: 'POST',
-                body: {
-                  p_query_id: qid,
-                  p_reported_qty: qty,
-                  p_event_date: evDate,
-                  p_stockout_date: soVal || null,
-                  p_damaged_qty: dmg,
-                  p_notes: fbNotes
-                }
-              });
+            if (/PGRST202|p_transferred_out_qty|p_opening_stock_qty|Could not find/i.test(String(rpcErr.message || ''))) {
+              const tags = [];
+              if (isRec && openingQty > 0) tags.push(`[رصيد سابق: ${openingQty}]`);
+              if (trOut > 0) tags.push(`[مناقلة صادرة: ${trOut}]`);
+              if (trIn > 0) tags.push(`[مناقلة واردة: ${trIn}]`);
+              const fbNotes = `${tags.join(' ')} ${notes}`.trim();
+              try {
+                await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
+                  method: 'POST',
+                  body: {
+                    p_query_id: qid,
+                    p_reported_qty: qty,
+                    p_event_date: evDate,
+                    p_stockout_date: soVal || null,
+                    p_damaged_qty: dmg,
+                    p_notes: fbNotes,
+                    p_opening_stock_qty: isRec ? openingQty : 0
+                  }
+                });
+              } catch (rpcErr2) {
+                await sbFetch('/rest/v1/rpc/nh_submit_stock_response', {
+                  method: 'POST',
+                  body: {
+                    p_query_id: qid,
+                    p_reported_qty: qty,
+                    p_event_date: evDate,
+                    p_stockout_date: soVal || null,
+                    p_damaged_qty: dmg,
+                    p_notes: fbNotes
+                  }
+                });
+              }
             } else {
               throw rpcErr;
             }
